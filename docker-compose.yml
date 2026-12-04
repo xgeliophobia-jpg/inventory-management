@@ -1,0 +1,51 @@
+# Production stack: Postgres + the Next.js app + Caddy (reverse proxy).
+#
+# Run with:  docker compose --env-file .env.production up -d --build
+#
+# - `db`    : PostgreSQL, data kept in a named volume, NOT published to the host
+#             (only the app, on the internal network, can reach it).
+# - `app`   : the Inventory app; reads all its config from .env.production.
+# - `caddy` : fronts the app on port 80. IP-only HTTP for now; when you add a
+#             domain, edit the Caddyfile and it will switch to HTTPS automatically.
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${EMBEDDED_PG_USER}
+      POSTGRES_PASSWORD: ${EMBEDDED_PG_PASSWORD}
+      POSTGRES_DB: ${EMBEDDED_PG_DATABASE}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${EMBEDDED_PG_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env.production
+    depends_on:
+      db:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

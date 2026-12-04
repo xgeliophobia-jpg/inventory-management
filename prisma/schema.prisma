@@ -1,0 +1,258 @@
+// Inventory Management — data model
+// Single source of truth. Edit a model here, then run `npm run db:migrate`.
+//
+// This app is inventory-only: it tracks quantities of stock, never money.
+// Costs, prices and revenue are deliberately absent — accounting lives in a
+// separate system.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  ADMIN
+  MANAGER
+  STAFF
+  VIEWER
+}
+
+enum ItemType {
+  RAW_MATERIAL
+  FINISHED_GOOD
+}
+
+enum MovementType {
+  RECEIPT // stock in (external / opening balance)
+  SALE // stock out from a recorded Sale
+  ADJUSTMENT // manual stock journal entry
+  CONSUMPTION // reserved for future BOM / work-order engine
+  PRODUCTION // finished goods produced
+}
+
+enum AdjustmentReason {
+  DAMAGE
+  LOSS
+  THEFT
+  FOUND
+  WRITE_OFF
+  RECOUNT
+  OTHER
+}
+
+/// A sales order is a commitment: it reserves stock (Committed) but does not
+/// move on-hand. Fulfilled progressively by Sales.
+enum SalesOrderStatus {
+  OPEN // nothing fulfilled yet
+  PARTIAL // some, but not all, fulfilled
+  FULFILLED // fully fulfilled by sales
+  CANCELLED
+}
+
+/// A sale is the finalized transaction — what actually left stock.
+enum SaleStatus {
+  COMPLETED
+  VOID
+}
+
+// ---------------------------------------------------------------------------
+// Core
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         Role     @default(STAFF)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  movements   StockMovement[]
+  salesOrders SalesOrder[]
+  sales       Sale[]
+}
+
+model Category {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+
+  items Item[]
+}
+
+/// Addresses that receive order notification emails (per company).
+model NotificationRecipient {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
+}
+
+/// Per-company branding (a single row). Holds the logo shown in order emails.
+model CompanyBranding {
+  id        String   @id @default("singleton")
+  logo      Bytes?
+  logoMime  String?
+  updatedAt DateTime @updatedAt
+}
+
+model Item {
+  id            String   @id @default(cuid())
+  sku           String   @unique
+  name          String
+  description   String?
+  type          ItemType @default(FINISHED_GOOD)
+  unitOfMeasure String   @default("unit")
+  categoryId    String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category        Category?        @relation(fields: [categoryId], references: [id])
+  stockLevel      StockLevel?
+  movements       StockMovement[]
+  salesOrderLines SalesOrderLine[]
+  saleLines       SaleLine[]
+
+  @@index([type])
+  @@index([categoryId])
+}
+
+/// Current on-hand quantity per item (one global stock pool — no locations).
+/// Always updated inside the same transaction as the StockMovement that
+/// caused the change, so the ledger and the balance can never drift.
+model StockLevel {
+  id        String   @id @default(cuid())
+  itemId    String   @unique
+  quantity  Decimal  @default(0) @db.Decimal(14, 4)
+  updatedAt DateTime @updatedAt
+
+  item Item @relation(fields: [itemId], references: [id], onDelete: Cascade)
+}
+
+/// Immutable audit log of every stock change. StockLevel is derived from this.
+model StockMovement {
+  id         String            @id @default(cuid())
+  itemId     String
+  type       MovementType
+  quantity   Decimal           @db.Decimal(14, 4) // signed: + in, - out
+  reasonCode AdjustmentReason? // set on manual ADJUSTMENT entries
+  note       String?
+  userId     String?
+  saleId     String? // set on SALE movements created by a Sale
+  createdAt  DateTime          @default(now())
+
+  item Item  @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id])
+  sale Sale? @relation(fields: [saleId], references: [id])
+
+  @@index([itemId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Customers
+// ---------------------------------------------------------------------------
+
+model Customer {
+  id          String   @id @default(cuid())
+  name        String
+  contactName String?
+  email       String?
+  phone       String?
+  address     String?
+  notes       String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  salesOrders SalesOrder[]
+  sales       Sale[]
+}
+
+// ---------------------------------------------------------------------------
+// Sales orders (commitments — reserve stock, do not move on-hand)
+// ---------------------------------------------------------------------------
+
+model SalesOrder {
+  id              String           @id @default(cuid())
+  soNumber        String           @unique
+  customerId      String?
+  status          SalesOrderStatus @default(OPEN)
+  orderDate       DateTime         @default(now())
+  notes           String?
+  createdByUserId String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  customer  Customer?        @relation(fields: [customerId], references: [id])
+  createdBy User?            @relation(fields: [createdByUserId], references: [id])
+  lines     SalesOrderLine[]
+  sales     Sale[]
+
+  @@index([customerId])
+  @@index([status])
+}
+
+model SalesOrderLine {
+  id                String  @id @default(cuid())
+  salesOrderId      String
+  itemId            String
+  quantity          Decimal @db.Decimal(14, 4) // quantity ordered
+  quantityFulfilled Decimal @default(0) @db.Decimal(14, 4) // turned into sales so far
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  item       Item       @relation(fields: [itemId], references: [id])
+
+  @@index([salesOrderId])
+}
+
+// ---------------------------------------------------------------------------
+// Sales (finalized — what actually left stock)
+// ---------------------------------------------------------------------------
+
+model Sale {
+  id              String     @id @default(cuid())
+  saleNumber      String     @unique
+  customerId      String?
+  salesOrderId    String? // set when this sale fulfills an order
+  status          SaleStatus @default(COMPLETED)
+  saleDate        DateTime   @default(now())
+  notes           String?
+  createdByUserId String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  customer   Customer?       @relation(fields: [customerId], references: [id])
+  salesOrder SalesOrder?     @relation(fields: [salesOrderId], references: [id])
+  createdBy  User?           @relation(fields: [createdByUserId], references: [id])
+  lines      SaleLine[]
+  movements  StockMovement[]
+
+  @@index([customerId])
+  @@index([salesOrderId])
+  @@index([status])
+}
+
+model SaleLine {
+  id       String  @id @default(cuid())
+  saleId   String
+  itemId   String
+  quantity Decimal @db.Decimal(14, 4)
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  item Item @relation(fields: [itemId], references: [id])
+
+  @@index([saleId])
+}

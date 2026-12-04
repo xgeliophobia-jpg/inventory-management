@@ -1,0 +1,14 @@
+# IP-only HTTP for now — reachable at  http://<SERVER_IP>
+#
+# When you get a domain, replace the `:80` line below with your domain, e.g.:
+#
+#     inventory.example.com {
+#         reverse_proxy app:3000
+#     }
+#
+# Caddy will then obtain and renew a real HTTPS certificate automatically.
+# (After switching, also change AUTH_URL in .env.production to the https:// URL.)
+
+:80 {
+	reverse_proxy app:3000
+}

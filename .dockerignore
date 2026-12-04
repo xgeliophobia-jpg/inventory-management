@@ -1,0 +1,17 @@
+node_modules
+# Generated Prisma client — contains platform-specific (Windows) query-engine
+# binaries locally. Must NOT leak into the Linux image; it is regenerated there.
+lib/generated
+.next
+out
+build
+.pgdata
+.git
+.gitignore
+.env
+.env.*
+!.env.production.example
+npm-debug.log*
+coverage
+*.tsbuildinfo
+.DS_Store
